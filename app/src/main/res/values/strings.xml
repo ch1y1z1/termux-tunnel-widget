@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Tunnel Widget</string>
+    <string name="widget_compact_label">ADB 隧道 · 紧凑卡 (2×1)</string>
+    <string name="widget_detail_label">ADB 隧道 · 详情卡 (2×2)</string>
+    <string name="tile_label">ADB 隧道</string>
+    <string name="default_title">ADB 隧道</string>
+    <string name="default_route_hint">:5555 → :15555</string>
+</resources>

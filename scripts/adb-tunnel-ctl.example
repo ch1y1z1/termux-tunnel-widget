@@ -1,0 +1,87 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# Generic Termux control script for Termux Tunnel Widget.
+# Place at ~/.local/bin/adb-tunnel-ctl and chmod +x.
+# Configure your own SSH host alias (e.g. "Host workstation") in ~/.ssh/config.
+
+set -u
+
+SSH_HOST="${TUNNEL_SSH_HOST:-workstation}"
+REMOTE_PORT="${TUNNEL_REMOTE_PORT:-15555}"
+LOCAL_PORT="${TUNNEL_LOCAL_PORT:-5555}"
+PATTERN="${REMOTE_PORT}:127.0.0.1:${LOCAL_PORT}"
+ACTION="${1:-status}"
+
+is_tunnel_up() {
+  pgrep -f "$PATTERN" >/dev/null 2>&1
+}
+
+get_pid() {
+  pgrep -f "$PATTERN" 2>/dev/null | head -n 1 || true
+}
+
+check_local_adb() {
+  if timeout 2 bash -c "exec 3<>/dev/tcp/127.0.0.1/${LOCAL_PORT}; exec 3>&-" >/dev/null 2>&1; then
+    echo "UP"
+  else
+    echo "DOWN"
+  fi
+}
+
+emit_status() {
+  local adb_state pid
+  adb_state="$(check_local_adb)"
+  if is_tunnel_up; then
+    pid="$(get_pid)"
+    if [ "$adb_state" = "UP" ]; then
+      echo "STATE=ON;ADB5555=UP;PID=${pid};DETAIL=:${LOCAL_PORT} → :${REMOTE_PORT}"
+    else
+      echo "STATE=NO_ADB;ADB5555=DOWN;PID=${pid};DETAIL=需重开 ${LOCAL_PORT}"
+    fi
+  else
+    echo "STATE=OFF;ADB5555=${adb_state};PID=;DETAIL=:${LOCAL_PORT} → :${REMOTE_PORT}"
+  fi
+}
+
+start_tunnel() {
+  pkill -f "$PATTERN" 2>/dev/null || true
+  sleep 0.4
+  termux-wake-lock </dev/null >/dev/null 2>&1 || true
+  AUTOSSH_GATETIME=0 autossh -M 0 -f -N -R "${PATTERN}" "${SSH_HOST}" </dev/null >/dev/null 2>&1
+  sleep 1
+  if is_tunnel_up; then
+    emit_status
+  else
+    echo "STATE=ERROR;ADB5555=$(check_local_adb);PID=;DETAIL=隧道启动失败"
+    exit 1
+  fi
+}
+
+stop_tunnel() {
+  pkill -f "$PATTERN" 2>/dev/null || true
+  sleep 0.3
+  termux-wake-unlock </dev/null >/dev/null 2>&1 || true
+  emit_status
+}
+
+case "$ACTION" in
+  start)
+    start_tunnel
+    ;;
+  stop)
+    stop_tunnel
+    ;;
+  toggle)
+    if is_tunnel_up; then
+      stop_tunnel
+    else
+      start_tunnel
+    fi
+    ;;
+  status)
+    emit_status
+    ;;
+  *)
+    echo "STATE=ERROR;DETAIL=未知动作 ${ACTION}"
+    exit 2
+    ;;
+esac

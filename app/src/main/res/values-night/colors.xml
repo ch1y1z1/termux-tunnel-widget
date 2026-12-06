@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="widget_bg">#181A20</color>
+    <color name="widget_border">#2A2E39</color>
+    <color name="widget_inner_bg">#22252E</color>
+    <color name="widget_inner_border">#303542</color>
+
+    <color name="text_primary">#F3F4F6</color>
+    <color name="text_secondary">#9CA3AF</color>
+    <color name="text_tertiary">#6B7280</color>
+
+    <color name="status_on_dot">#34D399</color>
+    <color name="status_on_bg">#113328</color>
+    <color name="status_on_text">#6EE7B7</color>
+
+    <color name="status_off_dot">#6B7280</color>
+    <color name="status_off_bg">#262A34</color>
+    <color name="status_off_text">#9CA3AF</color>
+
+    <color name="status_warn_dot">#FBBF24</color>
+    <color name="status_warn_bg">#3A2912</color>
+    <color name="status_warn_text">#FCD34D</color>
+
+    <color name="status_busy_dot">#60A5FA</color>
+    <color name="status_busy_bg">#172554</color>
+    <color name="status_busy_text">#93C5FD</color>
+
+    <color name="status_err_dot">#F87171</color>
+    <color name="status_err_bg">#3D191B</color>
+    <color name="status_err_text">#FCA5A5</color>
+
+    <color name="btn_start_bg">#F3F4F6</color>
+    <color name="btn_start_text">#111827</color>
+    <color name="btn_stop_bg">#3D191B</color>
+    <color name="btn_stop_text">#FCA5A5</color>
+    <color name="btn_icon_bg">#262A34</color>
+    <color name="btn_icon_tint">#D1D5DB</color>
+
+    <color name="activity_bg">#0F1115</color>
+    <color name="input_bg">#1C1F27</color>
+    <color name="input_border">#343A46</color>
+    <color name="launcher_bg">#111827</color>
+</resources>
