@@ -118,14 +118,15 @@ public final class TunnelState {
         String nowStr = formatNow();
         long nowMs = System.currentTimeMillis();
 
-        if (err != 0 || (errmsg != null && !errmsg.trim().isEmpty())) {
+        // In Termux ResultData, Errno.ERRNO_SUCCESS is -1; values > -1 indicate plugin/execution error.
+        if (err > -1 || (errmsg != null && !errmsg.trim().isEmpty())) {
             String msg = (errmsg != null && !errmsg.trim().isEmpty()) ? errmsg.trim() : ("Termux err=" + err);
             if (msg.contains("allow-external-apps")) {
                 msg = "请在 Termux 开启 allow-external-apps=true";
             } else if (msg.contains("not found") || msg.contains("No such file")) {
                 msg = "未找到控制脚本，请检查路径";
             }
-            return new TunnelState(Status.ERROR, msg, "", nowStr, nowMs);
+            return new TunnelState(Status.ERROR, firstLine(msg), "", nowStr, nowMs);
         }
 
         String trimmed = stdout != null ? stdout.trim() : "";

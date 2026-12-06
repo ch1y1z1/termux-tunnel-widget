@@ -23,7 +23,7 @@ public class TunnelResultReceiver extends BroadcastReceiver {
         String stdout = result.getString("stdout", "");
         String stderr = result.getString("stderr", "");
         int exitCode = result.getInt("exitCode", -1);
-        int err = result.getInt("err", 0);
+        int err = result.getInt("err", -1);
         String errmsg = result.getString("errmsg", "");
 
         TunnelState parsed = TunnelState.parseScriptOutput(stdout, stderr, exitCode, err, errmsg);
