@@ -101,6 +101,12 @@ public class RecoveryActivity extends Activity {
             return;
         }
 
+        try {
+            java.io.File dir = getExternalFilesDir(null);
+            if (dir != null) new java.io.File(dir, "recovery.log").delete();
+        } catch (Exception ignored) {
+        }
+        mirrorLog("panel opened");
         requestNotificationPermissionIfNeeded();
         enterDeploy();
     }
@@ -319,6 +325,20 @@ public class RecoveryActivity extends Activity {
     private void logLine(String line) {
         logBuf.append(line).append('\n');
         logView.setText(logBuf.toString().trim());
+        mirrorLog(line);
+    }
+
+    private void mirrorLog(String line) {
+        try {
+            java.io.File dir = getExternalFilesDir(null);
+            if (dir == null) return;
+            java.io.File f = new java.io.File(dir, "recovery.log");
+            java.io.FileWriter w = new java.io.FileWriter(f, true);
+            w.write(new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US)
+                    .format(new java.util.Date()) + " " + line + "\n");
+            w.close();
+        } catch (Exception ignored) {
+        }
     }
 
     private void vibrateShort() {

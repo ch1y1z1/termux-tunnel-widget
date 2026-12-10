@@ -56,6 +56,8 @@ public class MainActivity extends Activity {
             ScriptDeployer.dispatchDeploy(this);
         }
 
+        handleDeepLink(getIntent());
+
         inputTitle.setText(TunnelState.getTitle(this));
         inputRouteHint.setText(TunnelState.getRouteHint(this));
         inputScriptPath.setText(TunnelState.getScriptPath(this));
@@ -65,7 +67,9 @@ public class MainActivity extends Activity {
         findViewById(R.id.btn_main_check).setOnClickListener(v -> TermuxBridge.dispatch(this, "status"));
 
         btnGrantPerm.setOnClickListener(v ->
-                requestPermissions(new String[]{TermuxBridge.PERMISSION_RUN_COMMAND}, REQ_TERMUX_PERM));
+                handleDeepLink(getIntent());
+
+        requestPermissions(new String[]{TermuxBridge.PERMISSION_RUN_COMMAND}, REQ_TERMUX_PERM));
 
         findViewById(R.id.btn_save_config).setOnClickListener(v -> {
             TunnelState.saveConfig(
@@ -139,5 +143,17 @@ public class MainActivity extends Activity {
         envTermuxText.setText(termuxOk ? "Termux 状态：已安装 ✓" : "Termux 状态：未检测到 com.termux ✗");
         envPermText.setText(permOk ? "RUN_COMMAND 权限：已授予 ✓" : "RUN_COMMAND 权限：未授予 ✗");
         btnGrantPerm.setVisibility((termuxOk && !permOk) ? View.VISIBLE : View.GONE);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        handleDeepLink(intent);
+    }
+
+    private void handleDeepLink(Intent intent) {
+        if (intent != null && intent.getBooleanExtra("open_recovery", false)) {
+            startActivity(new Intent(this, RecoveryActivity.class));
+        }
     }
 }
