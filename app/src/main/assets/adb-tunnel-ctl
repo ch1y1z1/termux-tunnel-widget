@@ -10,7 +10,7 @@
 
 set -u
 
-VERSION=3
+VERSION=4
 
 SSH_HOST="${TUNNEL_SSH_HOST:-mac}"
 REMOTE_PORT="${TUNNEL_REMOTE_PORT:-15555}"
@@ -412,6 +412,28 @@ do_restore() {
 
 # ---------- entry ----------
 
+
+# Diagnostic: measure scan duration and probe hit in real conditions.
+do_scan_test() {
+  local t0 t1 t2 open_ports cands c hit
+  t0=$(date +%s%N 2>/dev/null || echo 0)
+  open_ports="$(scan_open_ports)"
+  t1=$(date +%s%N 2>/dev/null || echo 0)
+  cands=""
+  for c in $open_ports; do
+    cands="$cands $c"
+  done
+  cands="${cands# }"
+  echo "SCAN_MS=$(( (t1 - t0) / 1000000 ));OPEN=$(echo $cands | tr ' ' ',')"
+  hit="$(try_candidates_parallel "$cands")"
+  t2=$(date +%s%N 2>/dev/null || echo 0)
+  echo "PROBE_MS=$(( (t2 - t1) / 1000000 ));HIT=${hit:-none}"
+  if [ -n "$hit" ]; then
+    adb disconnect "127.0.0.1:$hit" >/dev/null 2>&1
+  fi
+}
+
+
 case "$ACTION" in
   start)
     start_tunnel
@@ -431,6 +453,9 @@ case "$ACTION" in
     ;;
   probe)
     do_probe
+    ;;
+  scan-test)
+    do_scan_test
     ;;
   restore)
     do_restore
