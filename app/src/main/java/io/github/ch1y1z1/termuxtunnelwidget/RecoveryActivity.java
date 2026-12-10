@@ -107,7 +107,14 @@ public class RecoveryActivity extends Activity {
         } catch (Exception ignored) {
         }
         mirrorLog("panel opened");
-        requestNotificationPermissionIfNeeded();
+
+        IntentFilter filter = new IntentFilter(TermuxBridge.ACTION_RUN_RESULT);
+        if (Build.VERSION.SDK_INT >= 33) {
+            getApplicationContext().registerReceiver(resultReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            getApplicationContext().registerReceiver(resultReceiver, filter);
+        }
+
         enterDeploy();
     }
 
@@ -123,12 +130,6 @@ public class RecoveryActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        IntentFilter filter = new IntentFilter(TermuxBridge.ACTION_RUN_RESULT);
-        if (Build.VERSION.SDK_INT >= 33) {
-            registerReceiver(resultReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
-        } else {
-            registerReceiver(resultReceiver, filter);
-        }
         // Auto-resume probing after the user toggles wireless debugging in Settings
         if (stage == STAGE_WAIT_WIRELESS && !resultExpected) {
             logLine("→ 返回面板，重新探测…");
@@ -137,10 +138,10 @@ public class RecoveryActivity extends Activity {
     }
 
     @Override
-    protected void onPause() {
-        super.onPause();
+    protected void onDestroy() {
+        super.onDestroy();
         try {
-            unregisterReceiver(resultReceiver);
+            getApplicationContext().unregisterReceiver(resultReceiver);
         } catch (IllegalArgumentException ignored) {
         }
     }
@@ -203,6 +204,7 @@ public class RecoveryActivity extends Activity {
         btnPrimary.setVisibility(View.GONE);
         manualRow.setVisibility(View.GONE);
         vibrateShort();
+        requestNotificationPermissionIfNeeded();
         NotifyHelper.notifySuccess(this, shizukuWarn ? "ADB 与隧道在线 · Shizuku 待复查" : "ADB 与隧道在线");
         handler.postDelayed(this::finish, 1800);
     }
@@ -218,12 +220,14 @@ public class RecoveryActivity extends Activity {
         btnPrimary.setVisibility(View.VISIBLE);
         manualRow.setVisibility(View.VISIBLE);
         vibrateShort();
+        requestNotificationPermissionIfNeeded();
         NotifyHelper.notifyFailure(this, msg);
     }
 
     // ---------- result handling ----------
 
     private void onDeployResult(String stdout, String stderr, int exitCode, int err, String errmsg) {
+        mirrorLog("raw< " + (stdout.trim().isEmpty() ? "(empty) err=" + err : firstLine(stdout)));
         if (stdout.contains(ScriptDeployer.DEPLOY_OK_MARK)) {
             logLine("✓ 脚本就绪");
             enterProbe();
@@ -235,6 +239,7 @@ public class RecoveryActivity extends Activity {
 
     private void onScriptResult(String stdout, String stderr, int exitCode, int err, String errmsg) {
         String last = lastNonEmptyLine(stdout);
+        mirrorLog("raw< " + (last.isEmpty() ? "(empty)" : last));
         Map<String, String> kv = parseKv(last);
 
         if (err > -1 || (errmsg != null && !errmsg.trim().isEmpty())) {
