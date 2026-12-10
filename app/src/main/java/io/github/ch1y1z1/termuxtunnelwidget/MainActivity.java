@@ -52,6 +52,10 @@ public class MainActivity extends Activity {
         inputRouteHint = findViewById(R.id.input_route_hint);
         inputScriptPath = findViewById(R.id.input_script_path);
 
+        if (TermuxBridge.hasRunCommandPermission(this)) {
+            ScriptDeployer.dispatchDeploy(this);
+        }
+
         inputTitle.setText(TunnelState.getTitle(this));
         inputRouteHint.setText(TunnelState.getRouteHint(this));
         inputScriptPath.setText(TunnelState.getScriptPath(this));
