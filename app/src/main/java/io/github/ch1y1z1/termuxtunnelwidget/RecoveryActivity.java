@@ -227,7 +227,7 @@ public class RecoveryActivity extends Activity {
     // ---------- result handling ----------
 
     private void onDeployResult(String stdout, String stderr, int exitCode, int err, String errmsg) {
-        mirrorLog("raw< " + (stdout.trim().isEmpty() ? "(empty) err=" + err : firstLine(stdout)));
+        mirrorLog("raw< " + (stdout.trim().isEmpty() ? "(empty) err=" + err : stdout.trim()));
         if (stdout.contains(ScriptDeployer.DEPLOY_OK_MARK)) {
             logLine("✓ 脚本就绪");
             enterProbe();
@@ -239,7 +239,7 @@ public class RecoveryActivity extends Activity {
 
     private void onScriptResult(String stdout, String stderr, int exitCode, int err, String errmsg) {
         String last = lastNonEmptyLine(stdout);
-        mirrorLog("raw< " + (last.isEmpty() ? "(empty)" : last));
+        mirrorLog("raw< " + (stdout.trim().isEmpty() ? "(empty)" : stdout.trim()));
         Map<String, String> kv = parseKv(last);
 
         if (err > -1 || (errmsg != null && !errmsg.trim().isEmpty())) {
