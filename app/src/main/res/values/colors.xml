@@ -30,6 +30,8 @@
     <color name="status_err_text">#B91C1C</color>
 
     <color name="btn_start_bg">#111827</color>
+    <color name="btn_restore_bg">#3B82F6</color>
+    <color name="btn_restore_text">#FFFFFF</color>
     <color name="btn_start_text">#FFFFFF</color>
     <color name="btn_stop_bg">#FEE2E2</color>
     <color name="btn_stop_text">#B91C1C</color>

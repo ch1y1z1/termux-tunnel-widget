@@ -26,8 +26,27 @@ public class TunnelResultReceiver extends BroadcastReceiver {
         int err = result.getInt("err", -1);
         String errmsg = result.getString("errmsg", "");
 
-        TunnelState parsed = TunnelState.parseScriptOutput(stdout, stderr, exitCode, err, errmsg);
-        TunnelState.save(context, parsed.status, parsed.detail, parsed.pid, true);
-        TermuxBridge.notifyAllSurfaces(context);
+        String token = intent.getStringExtra("token");
+        boolean isDeploy = ScriptDeployer.DEPLOY_TOKEN.equals(token);
+
+        if (!isDeploy) {
+            TunnelState parsed = TunnelState.parseScriptOutput(stdout, stderr, exitCode, err, errmsg);
+            TunnelState.save(context, parsed.status, parsed.detail, parsed.pid, true);
+            TermuxBridge.notifyAllSurfaces(context);
+        }
+
+        // Rebroadcast the raw result inside the app so the recovery sheet can
+        // consume structured fields (TLSPORT/STAGE/WARN) that TunnelState drops.
+        Intent local = new Intent(TermuxBridge.ACTION_RUN_RESULT);
+        local.setPackage(context.getPackageName());
+        local.putExtra("stdout", stdout);
+        local.putExtra("stderr", stderr);
+        local.putExtra("exitCode", exitCode);
+        local.putExtra("err", err);
+        local.putExtra("errmsg", errmsg != null ? errmsg : "");
+        if (token != null) {
+            local.putExtra("token", token);
+        }
+        context.sendBroadcast(local);
     }
 }

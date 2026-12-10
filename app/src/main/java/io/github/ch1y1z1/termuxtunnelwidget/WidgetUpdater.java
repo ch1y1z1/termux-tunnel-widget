@@ -43,7 +43,7 @@ public final class WidgetUpdater {
                 subtitle = "运行中 · " + (state.detail.isEmpty() ? routeHint : state.detail);
                 break;
             case NO_ADB:
-                subtitle = "隧道通但 5555 失效";
+                subtitle = "ADB 未激活 · 点恢复";
                 break;
             case BUSY:
                 subtitle = state.detail.isEmpty() ? "检测中..." : state.detail;
@@ -60,15 +60,21 @@ public final class WidgetUpdater {
         }
         rv.setTextViewText(R.id.widget_subtitle, subtitle);
 
-        boolean isActive = (state.status == TunnelState.Status.ON || state.status == TunnelState.Status.NO_ADB);
-        rv.setInt(R.id.btn_toggle, "setBackgroundResource",
-                isActive ? R.drawable.bg_btn_stop : R.drawable.bg_btn_start);
-        rv.setTextColor(R.id.btn_toggle,
-                ctx.getColor(isActive ? R.color.btn_stop_text : R.color.btn_start_text));
-        rv.setTextViewText(R.id.btn_toggle,
-                state.status == TunnelState.Status.BUSY ? "..." : (isActive ? "关闭" : "开启"));
-
-        rv.setOnClickPendingIntent(R.id.btn_toggle, actionPendingIntent(ctx, TunnelActionReceiver.ACTION_TOGGLE, 101));
+        if (state.status == TunnelState.Status.NO_ADB) {
+            rv.setInt(R.id.btn_toggle, "setBackgroundResource", R.drawable.bg_btn_restore);
+            rv.setTextColor(R.id.btn_toggle, ctx.getColor(R.color.btn_restore_text));
+            rv.setTextViewText(R.id.btn_toggle, "恢复");
+            rv.setOnClickPendingIntent(R.id.btn_toggle, openRecoveryPendingIntent(ctx, 111));
+        } else {
+            boolean isActive = (state.status == TunnelState.Status.ON);
+            rv.setInt(R.id.btn_toggle, "setBackgroundResource",
+                    isActive ? R.drawable.bg_btn_stop : R.drawable.bg_btn_start);
+            rv.setTextColor(R.id.btn_toggle,
+                    ctx.getColor(isActive ? R.color.btn_stop_text : R.color.btn_start_text));
+            rv.setTextViewText(R.id.btn_toggle,
+                    state.status == TunnelState.Status.BUSY ? "..." : (isActive ? "关闭" : "开启"));
+            rv.setOnClickPendingIntent(R.id.btn_toggle, actionPendingIntent(ctx, TunnelActionReceiver.ACTION_TOGGLE, 101));
+        }
         rv.setOnClickPendingIntent(R.id.compact_info_area, actionPendingIntent(ctx, TunnelActionReceiver.ACTION_REFRESH, 102));
         return rv;
     }
@@ -93,8 +99,8 @@ public final class WidgetUpdater {
                         + (state.updatedAt.isEmpty() ? "实时在线" : ("更新于 " + state.updatedAt));
                 break;
             case NO_ADB:
-                primaryLine = "隧道在线，本机 5555 未监听";
-                secondaryLine = "平板重启后需重激活 5555"
+                primaryLine = "本机 ADB tcpip 未激活";
+                secondaryLine = "点击「一键恢复」自动修复"
                         + (state.updatedAt.isEmpty() ? "" : (" · " + state.updatedAt));
                 break;
             case BUSY:
@@ -117,15 +123,21 @@ public final class WidgetUpdater {
         rv.setTextViewText(R.id.detail_line_primary, primaryLine);
         rv.setTextViewText(R.id.detail_line_secondary, secondaryLine);
 
-        boolean isActive = (state.status == TunnelState.Status.ON || state.status == TunnelState.Status.NO_ADB);
-        rv.setInt(R.id.btn_toggle, "setBackgroundResource",
-                isActive ? R.drawable.bg_btn_stop : R.drawable.bg_btn_start);
-        rv.setTextColor(R.id.btn_toggle,
-                ctx.getColor(isActive ? R.color.btn_stop_text : R.color.btn_start_text));
-        rv.setTextViewText(R.id.btn_toggle,
-                state.status == TunnelState.Status.BUSY ? "处理中..." : (isActive ? "关闭隧道" : "开启隧道"));
-
-        rv.setOnClickPendingIntent(R.id.btn_toggle, actionPendingIntent(ctx, TunnelActionReceiver.ACTION_TOGGLE, 201));
+        if (state.status == TunnelState.Status.NO_ADB) {
+            rv.setInt(R.id.btn_toggle, "setBackgroundResource", R.drawable.bg_btn_restore);
+            rv.setTextColor(R.id.btn_toggle, ctx.getColor(R.color.btn_restore_text));
+            rv.setTextViewText(R.id.btn_toggle, "一键恢复");
+            rv.setOnClickPendingIntent(R.id.btn_toggle, openRecoveryPendingIntent(ctx, 211));
+        } else {
+            boolean isActive = (state.status == TunnelState.Status.ON);
+            rv.setInt(R.id.btn_toggle, "setBackgroundResource",
+                    isActive ? R.drawable.bg_btn_stop : R.drawable.bg_btn_start);
+            rv.setTextColor(R.id.btn_toggle,
+                    ctx.getColor(isActive ? R.color.btn_stop_text : R.color.btn_start_text));
+            rv.setTextViewText(R.id.btn_toggle,
+                    state.status == TunnelState.Status.BUSY ? "处理中..." : (isActive ? "关闭隧道" : "开启隧道"));
+            rv.setOnClickPendingIntent(R.id.btn_toggle, actionPendingIntent(ctx, TunnelActionReceiver.ACTION_TOGGLE, 201));
+        }
         rv.setOnClickPendingIntent(R.id.btn_refresh, actionPendingIntent(ctx, TunnelActionReceiver.ACTION_REFRESH, 202));
         rv.setOnClickPendingIntent(R.id.detail_info_card, actionPendingIntent(ctx, TunnelActionReceiver.ACTION_REFRESH, 203));
         rv.setOnClickPendingIntent(R.id.header_settings_area, openMainPendingIntent(ctx, 204));
@@ -136,6 +148,17 @@ public final class WidgetUpdater {
         Intent intent = new Intent(ctx, TunnelActionReceiver.class);
         intent.setAction(action);
         return PendingIntent.getBroadcast(
+                ctx,
+                reqCode,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+    }
+
+    private static PendingIntent openRecoveryPendingIntent(Context ctx, int reqCode) {
+        Intent intent = new Intent(ctx, RecoveryActivity.class);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        return PendingIntent.getActivity(
                 ctx,
                 reqCode,
                 intent,
@@ -187,7 +210,7 @@ public final class WidgetUpdater {
     public static String badgeLabelFor(TunnelState.Status s) {
         switch (s) {
             case ON: return "运行中";
-            case NO_ADB: return "5555 失效";
+            case NO_ADB: return "ADB 失效";
             case BUSY: return "检测中";
             case ERROR: return "异常";
             case OFF: return "已停止";

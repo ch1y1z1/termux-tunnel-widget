@@ -22,6 +22,8 @@ public final class TermuxBridge {
 
     public static final String ACTION_LOCAL_STATE_UPDATED =
             "io.github.ch1y1z1.termuxtunnelwidget.STATE_UPDATED";
+    public static final String ACTION_RUN_RESULT =
+            "io.github.ch1y1z1.termuxtunnelwidget.RUN_RESULT";
 
     private static final AtomicInteger REQ_SEQ = new AtomicInteger(1000);
 
@@ -40,7 +42,34 @@ public final class TermuxBridge {
         return ctx.checkSelfPermission(PERMISSION_RUN_COMMAND) == PackageManager.PERMISSION_GRANTED;
     }
 
+    /** Dispatch a single action argument to the configured control script. */
     public static void dispatch(Context ctx, String action) {
+        String busyHint;
+        if ("start".equals(action)) {
+            busyHint = "正在开启...";
+        } else if ("stop".equals(action)) {
+            busyHint = "正在关闭...";
+        } else if ("toggle".equals(action)) {
+            busyHint = "正在切换...";
+        } else if ("probe".equals(action) || "restore".equals(action)) {
+            busyHint = "正在恢复 ADB...";
+        } else {
+            busyHint = "检测状态中...";
+        }
+        dispatchRaw(ctx, TunnelState.getScriptPath(ctx), new String[]{action}, busyHint, null);
+    }
+
+    /** Dispatch custom arguments to the configured control script. */
+    public static void dispatchArgs(Context ctx, String busyLabel, String[] args) {
+        dispatchRaw(ctx, TunnelState.getScriptPath(ctx), args, busyLabel, null);
+    }
+
+    /**
+     * Execute an arbitrary program in the Termux context with a result callback.
+     * The token round-trips into the ACTION_RUN_RESULT broadcast so callers can
+     * distinguish their own results.
+     */
+    public static void dispatchRaw(Context ctx, String path, String[] args, String busyHint, String token) {
         Context appCtx = ctx.getApplicationContext();
 
         if (!isTermuxInstalled(appCtx)) {
@@ -55,21 +84,15 @@ public final class TermuxBridge {
             return;
         }
 
-        String busyHint;
-        if ("start".equals(action)) {
-            busyHint = "正在开启...";
-        } else if ("stop".equals(action)) {
-            busyHint = "正在关闭...";
-        } else if ("toggle".equals(action)) {
-            busyHint = "正在切换...";
-        } else {
-            busyHint = "检测状态中...";
-        }
-        TunnelState.save(appCtx, TunnelState.Status.BUSY, busyHint, "", false);
+        TunnelState.save(appCtx, TunnelState.Status.BUSY,
+                busyHint != null ? busyHint : "处理中...", "", false);
         notifyAllSurfaces(appCtx);
 
         Intent callbackIntent = new Intent(appCtx, TunnelResultReceiver.class);
         callbackIntent.setAction(TunnelResultReceiver.ACTION_TERMUX_RESULT);
+        if (token != null) {
+            callbackIntent.putExtra("token", token);
+        }
         int flags = PendingIntent.FLAG_UPDATE_CURRENT
                 | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
         PendingIntent pendingIntent = PendingIntent.getBroadcast(
@@ -81,8 +104,8 @@ public final class TermuxBridge {
 
         Intent runIntent = new Intent(ACTION_RUN_COMMAND);
         runIntent.setClassName(TERMUX_PACKAGE, RUN_COMMAND_SERVICE);
-        runIntent.putExtra(EXTRA_COMMAND_PATH, TunnelState.getScriptPath(appCtx));
-        runIntent.putExtra(EXTRA_ARGUMENTS, new String[]{action});
+        runIntent.putExtra(EXTRA_COMMAND_PATH, path);
+        runIntent.putExtra(EXTRA_ARGUMENTS, args);
         runIntent.putExtra(EXTRA_BACKGROUND, true);
         runIntent.putExtra(EXTRA_PENDING_INTENT, pendingIntent);
 

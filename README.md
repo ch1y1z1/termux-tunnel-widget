@@ -4,6 +4,8 @@ A minimal, zero-network-permission Android home-screen widget and Quick Settings
 
 ## Features
 
+- **One-Tap Post-Reboot ADB Recovery (v1.1.0)**: After a reboot, non-rooted devices lose the adbd TCP listener. The widget detects this (`NO_ADB` state) and its toggle button morphs into **一键恢复**: tapping it opens a self-driving recovery sheet that deploys the control script, auto-discovers the wireless-debugging TLS port by scanning `/proc/net/tcp*` for listeners owned by uid 2000 (adbd), connects without any port typing, activates `adb tcpip` on a **random high port** (recorded in `~/.local/state/adb-tunnel/tcpip-port`), restarts the reverse tunnel against that port, and relaunches Shizuku-Next. If wireless debugging is off, the sheet deep-links to developer options and auto-resumes on return. Manual port entry exists only as a hidden fallback.
+- **Boot-Time State Refresh**: A `BOOT_COMPLETED` receiver refreshes widget state after reboot so the orange recovery prompt is accurate at first unlock.
 - **Two Home-Screen Widgets**:
   - **Compact Card (`2×1`)**: Status dot, route subtitle, silent tap-to-refresh, and pill toggle button.
   - **Detail Card (`2×2`)**: Live status pill badge (`运行中` / `已停止` / `5555 失效` / `检测中` / `异常`), PID & timestamp, refresh icon, and full-width toggle button.
@@ -23,18 +25,18 @@ A minimal, zero-network-permission Android home-screen widget and Quick Settings
      || echo 'allow-external-apps = true' >> ~/.termux/termux.properties
    termux-reload-settings
    ```
-3. Place a control script at `~/.local/bin/adb-tunnel-ctl` (see [`scripts/adb-tunnel-ctl.example`](scripts/adb-tunnel-ctl.example)) and `chmod +x ~/.local/bin/adb-tunnel-ctl`.
+3. Place a control script at `~/.local/bin/adb-tunnel-ctl` (see [`scripts/adb-tunnel-ctl.example`](scripts/adb-tunnel-ctl.example)) and `chmod +x ~/.local/bin/adb-tunnel-ctl`. (Since v1.1.0 the app self-deploys and overwrites this script from its bundled asset on each recovery run, so manual edits belong in the repo, not on-device.)
 4. Install the APK built by GitHub Actions, open **Tunnel Widget**, grant the Termux `RUN_COMMAND` permission, and add the desktop widget or Quick Settings tile.
 
 ## Control Script Output Protocol
 
-The control script receives one argument (`start`, `stop`, `toggle`, or `status`) and prints a single status line to `stdout`:
+The control script receives one argument (`start`, `stop`, `toggle`, `status`, `probe`, `restore [tlsPort]`, or `version`) and prints a single status line to `stdout`:
 
 ```text
-STATE=ON;ADB5555=UP;PID=12345;DETAIL=:5555 → :15555
+STATE=ON;ADB5555=UP;PID=12345;PORT=51234;DETAIL=:51234 → :15555
 ```
 
-Supported `STATE` values: `ON`, `OFF`, `NO_ADB`, `ERROR`.
+Supported `STATE` values: `ON`, `OFF`, `NO_ADB`, `ERROR` (plus `TCPIP_UP` / `TLS_FOUND` / `NO_TLS` for `probe`). `ADB5555` is a legacy key meaning "adbd tcpip listener alive", regardless of the actual random high port. Restore errors carry `STAGE=SCAN|CONNECT|TCPIP|TUNNEL` for precise attribution, and `WARN=SHIZUKU` when the optional Shizuku relaunch could not be confirmed.
 
 ## CI / Release Signing
 

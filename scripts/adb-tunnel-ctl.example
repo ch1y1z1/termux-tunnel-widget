@@ -1,67 +1,346 @@
 #!/data/data/com.termux/files/usr/bin/bash
-# Generic Termux control script for Termux Tunnel Widget.
-# Place at ~/.local/bin/adb-tunnel-ctl and chmod +x.
-# Configure your own SSH host alias (e.g. "Host workstation") in ~/.ssh/config.
+# adb-tunnel-ctl v2 — ADB reverse tunnel control + post-reboot one-tap restore
+# Deployed and overwritten by Tunnel Widget (io.github.ch1y1z1.termuxtunnelwidget).
+# Manual edits will be lost on next app deploy.
+#
+# Protocol (last stdout line): KEY=VALUE;KEY=VALUE;...
+#   status : STATE=ON|OFF|NO_ADB;ADB5555=UP|DOWN;PID=;DETAIL=
+#   probe  : STATE=TCPIP_UP;PORT= | STATE=TLS_FOUND;PORT= | STATE=NO_TLS
+#   restore: STATE=ON;... | STATE=ERROR;STAGE=...;DETAIL=... (WARN=SHIZUKU optional)
 
 set -u
 
-SSH_HOST="${TUNNEL_SSH_HOST:-workstation}"
+VERSION=2
+
+SSH_HOST="${TUNNEL_SSH_HOST:-mac}"
 REMOTE_PORT="${TUNNEL_REMOTE_PORT:-15555}"
-LOCAL_PORT="${TUNNEL_LOCAL_PORT:-5555}"
-PATTERN="${REMOTE_PORT}:127.0.0.1:${LOCAL_PORT}"
+LEGACY_PORT=5555
+STATE_DIR="$HOME/.local/state/adb-tunnel"
+PORT_FILE="$STATE_DIR/tcpip-port"
+LOCK_DIR="$STATE_DIR/restore.lock"
+TUNNEL_PATTERN="${REMOTE_PORT}:127.0.0.1"
+
+mkdir -p "$STATE_DIR" 2>/dev/null
+
+DEBUG_LOG="/sdcard/Android/data/com.termux/files/adb-restore-debug.log"
+
+dbg() {
+  echo "$(date '+%m-%d %H:%M:%S' 2>/dev/null) $1" >> "$DEBUG_LOG" 2>/dev/null || true
+}
+
 ACTION="${1:-status}"
+ARG2="${2:-}"
+
+# ---------- low-level helpers ----------
+
+# Print decimal TCP ports in LISTEN state owned by uid 2000 (adbd), from /proc/net/tcp*
+adbd_listen_ports() {
+  local f sl local rem st txrx trtm retrnsmt uid rest hexport
+  for f in /proc/net/tcp /proc/net/tcp6; do
+    [ -r "$f" ] || continue
+    while read -r sl local rem st txrx trtm retrnsmt uid rest; do
+      case "$sl" in
+        *:*) ;;
+        *) continue ;;
+      esac
+      [ "$st" = "0A" ] || continue
+      [ "$uid" = "2000" ] || continue
+      hexport="${local##*:}"
+      printf '%d\n' "$((16#$hexport))" 2>/dev/null
+    done < "$f"
+  done | sort -un
+}
+
+list_contains() {
+  # $1 = newline list, $2 = value
+  case "
+$1
+" in
+    *"
+$2
+"*) return 0 ;;
+  esac
+  return 1
+}
+
+# Echo the active adbd tcpip port (state file port preferred, legacy 5555 adopted); fail if none
+current_tcpip_port() {
+  local pf="" ports
+  [ -f "$PORT_FILE" ] && pf="$(cat "$PORT_FILE" 2>/dev/null)"
+  ports="$(adbd_listen_ports)"
+  if [ -n "$pf" ] && list_contains "$ports" "$pf"; then
+    echo "$pf"
+    return 0
+  fi
+  if list_contains "$ports" "$LEGACY_PORT"; then
+    echo "$LEGACY_PORT"
+    return 0
+  fi
+  return 1
+}
+
+port_in_use() {
+  # $1 = decimal port; true if any listener on it
+  local hexport
+  hexport="$(printf '%04X' "$1" 2>/dev/null)"
+  [ -n "$hexport" ] || return 1
+  grep -qi ":${hexport} " /proc/net/tcp /proc/net/tcp6 2>/dev/null
+}
+
+pick_free_port() {
+  local p tries=0
+  while [ "$tries" -lt 30 ]; do
+    p=$((41000 + RANDOM % 17000))
+    if ! port_in_use "$p"; then
+      echo "$p"
+      return 0
+    fi
+    tries=$((tries + 1))
+  done
+  return 1
+}
+
+# adb device entry state for 127.0.0.1:$1 — prints device|unauthorized|offline|none
+adb_entry_state() {
+  adb devices 2>/dev/null | awk -v p="127.0.0.1:$1" '$1 == p {print $2; found=1} END {if (!found) print "none"}' | head -n 1
+}
+
+# Connect to a candidate wireless-debugging TLS port and verify authorization.
+# returns 0 = device, 2 = unauthorized, 1 = not adb/failure
+try_tls_connect() {
+  local port="$1" i st
+  adb disconnect "127.0.0.1:$port" >/dev/null 2>&1
+  adb connect "127.0.0.1:$port" >/dev/null 2>&1
+  i=0
+  while [ "$i" -lt 8 ]; do
+    st="$(adb_entry_state "$port")"
+    case "$st" in
+      device) return 0 ;;
+      unauthorized) return 2 ;;
+    esac
+    i=$((i + 1))
+    sleep 0.4
+  done
+  adb disconnect "127.0.0.1:$port" >/dev/null 2>&1
+  return 1
+}
+
+# Scan uid-2000 listeners for a wireless-debugging TLS port. Echoes port on success.
+scan_tls_port() {
+  local ports c cp
+  ports="$(adbd_listen_ports)"
+  [ -z "$ports" ] && return 1
+  cp=""
+  [ -f "$PORT_FILE" ] && cp="$(cat "$PORT_FILE" 2>/dev/null)"
+  for c in $ports; do
+    [ "$c" = "$LEGACY_PORT" ] && continue
+    [ -n "$cp" ] && [ "$c" = "$cp" ] && continue
+    if try_tls_connect "$c"; then
+      echo "$c"
+      return 0
+    fi
+  done
+  return 1
+}
 
 is_tunnel_up() {
-  pgrep -f "$PATTERN" >/dev/null 2>&1
+  pgrep -f "autossh.*${TUNNEL_PATTERN}" >/dev/null 2>&1
 }
 
 get_pid() {
-  pgrep -f "$PATTERN" 2>/dev/null | head -n 1 || true
+  pgrep -f "autossh.*${TUNNEL_PATTERN}" 2>/dev/null | head -n 1 || true
 }
 
-check_local_adb() {
-  if timeout 2 bash -c "exec 3<>/dev/tcp/127.0.0.1/${LOCAL_PORT}; exec 3>&-" >/dev/null 2>&1; then
-    echo "UP"
-  else
-    echo "DOWN"
-  fi
-}
+# ---------- status / tunnel control ----------
 
 emit_status() {
-  local adb_state pid
-  adb_state="$(check_local_adb)"
-  if is_tunnel_up; then
-    pid="$(get_pid)"
-    if [ "$adb_state" = "UP" ]; then
-      echo "STATE=ON;ADB5555=UP;PID=${pid};DETAIL=:${LOCAL_PORT} → :${REMOTE_PORT}"
+  local cpport pid
+  cpport="$(current_tcpip_port 2>/dev/null)"
+  if [ -n "$cpport" ]; then
+    if is_tunnel_up; then
+      pid="$(get_pid)"
+      echo "STATE=ON;ADB5555=UP;PID=${pid};PORT=${cpport};DETAIL=:${cpport} → :${REMOTE_PORT}"
     else
-      echo "STATE=NO_ADB;ADB5555=DOWN;PID=${pid};DETAIL=需重开 ${LOCAL_PORT}"
+      echo "STATE=OFF;ADB5555=UP;PID=;PORT=${cpport};DETAIL=:${cpport} → :${REMOTE_PORT}"
     fi
   else
-    echo "STATE=OFF;ADB5555=${adb_state};PID=;DETAIL=:${LOCAL_PORT} → :${REMOTE_PORT}"
+    if is_tunnel_up; then
+      pid="$(get_pid)"
+      echo "STATE=NO_ADB;ADB5555=DOWN;PID=${pid};DETAIL=ADB tcpip 未激活"
+    else
+      echo "STATE=NO_ADB;ADB5555=DOWN;PID=;DETAIL=ADB tcpip 未激活"
+    fi
   fi
 }
 
 start_tunnel() {
-  pkill -f "$PATTERN" 2>/dev/null || true
+  local cpport
+  cpport="$(current_tcpip_port 2>/dev/null)"
+  if [ -z "$cpport" ]; then
+    echo "STATE=NO_ADB;ADB5555=DOWN;PID=;DETAIL=ADB tcpip 未激活，需先恢复"
+    return 0
+  fi
+  pkill -f "autossh.*${TUNNEL_PATTERN}" 2>/dev/null || true
   sleep 0.4
   termux-wake-lock </dev/null >/dev/null 2>&1 || true
-  AUTOSSH_GATETIME=0 autossh -M 0 -f -N -R "${PATTERN}" "${SSH_HOST}" </dev/null >/dev/null 2>&1
+  AUTOSSH_GATETIME=0 autossh -M 0 -f -N \
+    -o ServerAliveInterval=30 \
+    -o ServerAliveCountMax=3 \
+    -o ExitOnForwardFailure=yes \
+    -R "${REMOTE_PORT}:127.0.0.1:${cpport}" \
+    "${SSH_HOST}" </dev/null >/dev/null 2>&1
   sleep 1
   if is_tunnel_up; then
     emit_status
   else
-    echo "STATE=ERROR;ADB5555=$(check_local_adb);PID=;DETAIL=隧道启动失败"
-    exit 1
+    echo "STATE=ERROR;ADB5555=UP;PID=;DETAIL=隧道启动失败"
+    return 1
   fi
 }
 
 stop_tunnel() {
-  pkill -f "$PATTERN" 2>/dev/null || true
+  pkill -f "autossh.*${TUNNEL_PATTERN}" 2>/dev/null || true
   sleep 0.3
   termux-wake-unlock </dev/null >/dev/null 2>&1 || true
   emit_status
 }
+
+# ---------- probe ----------
+
+do_probe() {
+  local cpport tls
+  dbg "probe start"
+  cpport="$(current_tcpip_port 2>/dev/null)"
+  if [ -n "$cpport" ]; then
+    if is_tunnel_up; then
+      echo "STATE=TCPIP_UP;PORT=${cpport};TUNNEL=UP;DETAIL=tcpip 已激活"
+    else
+      echo "STATE=TCPIP_UP;PORT=${cpport};TUNNEL=DOWN;DETAIL=tcpip 已激活"
+    fi
+    return 0
+  fi
+  tls="$(scan_tls_port)"
+  if [ -n "$tls" ]; then
+    dbg "probe tls found port=$tls"
+    echo "STATE=TLS_FOUND;PORT=${tls};DETAIL=发现无线调试端口"
+    return 0
+  fi
+  dbg "probe no tls"
+  echo "STATE=NO_TLS;DETAIL=未发现无线调试监听"
+  return 0
+}
+
+# ---------- restore ----------
+
+fail_stage() {
+  # $1 = stage, $2 = detail
+  echo "STATE=ERROR;STAGE=$1;ADB5555=DOWN;PID=;DETAIL=$2"
+  rm -rf "$LOCK_DIR" 2>/dev/null
+  exit 1
+}
+
+do_restore() {
+  local tlsport="$ARG2" cpport R i st warn="" pid
+  dbg "restore start arg=$tlsport"
+
+  # Lock against double execution
+  if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+    echo "STATE=ERROR;STAGE=LOCK;DETAIL=已有恢复任务在执行"
+    return 1
+  fi
+
+  # Stage SCAN: tcpip already up? then skip to tunnel
+  cpport="$(current_tcpip_port 2>/dev/null)"
+  if [ -z "$cpport" ]; then
+    # need TLS path
+    if [ -z "$tlsport" ]; then
+      tlsport="$(scan_tls_port)"
+    fi
+    [ -z "$tlsport" ] && { dbg "restore fail scan"; fail_stage "SCAN" "未发现无线调试端口，请先开启无线调试"; }
+
+    # Stage CONNECT: verify TLS entry is authorized
+    st="$(adb_entry_state "$tlsport")"
+    if [ "$st" != "device" ]; then
+      adb connect "127.0.0.1:$tlsport" >/dev/null 2>&1
+      i=0
+      while [ "$i" -lt 8 ]; do
+        st="$(adb_entry_state "$tlsport")"
+        [ "$st" = "device" ] && break
+        [ "$st" = "unauthorized" ] && fail_stage "CONNECT" "TLS 连接未授权，需重新配对"
+        i=$((i + 1))
+        sleep 0.4
+      done
+    fi
+    [ "$st" = "device" ] || fail_stage "CONNECT" "无法连接无线调试端口 $tlsport"
+
+    dbg "restore tls ok port=$tlsport"
+    # Stage TCPIP: pick free random high port and activate
+    R="$(pick_free_port)"
+    [ -z "$R" ] && fail_stage "TCPIP" "无可用高位端口"
+    adb -s "127.0.0.1:$tlsport" tcpip "$R" >/dev/null 2>&1
+    i=0
+    cpport=""
+    while [ "$i" -lt 12 ]; do
+      if list_contains "$(adbd_listen_ports)" "$R"; then
+        cpport="$R"
+        break
+      fi
+      i=$((i + 1))
+      sleep 0.5
+    done
+    [ -n "$cpport" ] || { dbg "restore fail tcpip timeout R=$R"; fail_stage "TCPIP" "tcpip $R 激活超时"; }
+
+    # connect + verify the new tcpip entry
+    adb connect "127.0.0.1:$cpport" >/dev/null 2>&1
+    i=0
+    st=""
+    while [ "$i" -lt 8 ]; do
+      st="$(adb_entry_state "$cpport")"
+      [ "$st" = "device" ] && break
+      i=$((i + 1))
+      sleep 0.4
+    done
+    [ "$st" = "device" ] || { dbg "restore fail tcpip verify R=$cpport st=$st"; fail_stage "TCPIP" "tcpip 端口 $cpport 连接验证失败"; }
+    dbg "restore tcpip ok port=$cpport"
+    echo "$cpport" > "$PORT_FILE"
+    adb disconnect "127.0.0.1:$tlsport" >/dev/null 2>&1
+  else
+    echo "$cpport" > "$PORT_FILE"
+  fi
+
+  # Stage TUNNEL: restart autossh bound to the live tcpip port
+  pkill -f "autossh.*${TUNNEL_PATTERN}" 2>/dev/null || true
+  sleep 0.4
+  termux-wake-lock </dev/null >/dev/null 2>&1 || true
+  AUTOSSH_GATETIME=0 autossh -M 0 -f -N \
+    -o ServerAliveInterval=30 \
+    -o ServerAliveCountMax=3 \
+    -o ExitOnForwardFailure=yes \
+    -R "${REMOTE_PORT}:127.0.0.1:${cpport}" \
+    "${SSH_HOST}" </dev/null >/dev/null 2>&1
+  sleep 1.5
+  is_tunnel_up || { dbg "restore fail tunnel"; fail_stage "TUNNEL" "autossh 隧道启动失败"; }
+  dbg "restore tunnel up"
+  pid="$(get_pid)"
+
+  # Stage SHIZUKU (warn-only)
+  timeout 10 adb -s "127.0.0.1:$cpport" shell \
+    'APK=$(pm path moe.shizuku.privileged.api | sed "s/^package://"); "${APK%base.apk}lib/arm64/libshizuku.so"' \
+    </dev/null >/dev/null 2>&1 &
+  local shzjob=$!
+  wait "$shzjob" 2>/dev/null
+  sleep 1
+  if ! timeout 5 adb -s "127.0.0.1:$cpport" shell 'ps -ef 2>/dev/null | grep shizuku_server | grep -v grep' 2>/dev/null | grep -q shizuku_server; then
+    warn=";WARN=SHIZUKU"
+  fi
+
+  rm -rf "$LOCK_DIR" 2>/dev/null
+  dbg "restore done port=$cpport warn=${warn:-none}"
+  echo "STATE=ON;ADB5555=UP;PID=${pid};PORT=${cpport}${warn};DETAIL=:${cpport} → :${REMOTE_PORT}"
+  return 0
+}
+
+# ---------- entry ----------
 
 case "$ACTION" in
   start)
@@ -79,6 +358,15 @@ case "$ACTION" in
     ;;
   status)
     emit_status
+    ;;
+  probe)
+    do_probe
+    ;;
+  restore)
+    do_restore
+    ;;
+  version)
+    echo "VERSION=${VERSION}"
     ;;
   *)
     echo "STATE=ERROR;DETAIL=未知动作 ${ACTION}"

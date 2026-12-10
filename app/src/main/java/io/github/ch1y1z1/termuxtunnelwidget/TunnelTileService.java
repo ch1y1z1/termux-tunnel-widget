@@ -1,6 +1,7 @@
 package io.github.ch1y1z1.termuxtunnelwidget;
 
 import android.content.ComponentName;
+import android.content.Intent;
 import android.content.Context;
 import android.os.Build;
 import android.service.quicksettings.Tile;
@@ -24,6 +25,16 @@ public class TunnelTileService extends TileService {
     @Override
     public void onClick() {
         super.onClick();
+        TunnelState state = TunnelState.load(this);
+        if (state.status == TunnelState.Status.NO_ADB) {
+            try {
+                Intent intent = new Intent(this, RecoveryActivity.class);
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                startActivityAndCollapse(intent);
+            } catch (Exception ignored) {
+            }
+            return;
+        }
         TermuxBridge.dispatch(this, "toggle");
         renderTile();
     }
@@ -42,7 +53,7 @@ public class TunnelTileService extends TileService {
                 break;
             case NO_ADB:
                 tile.setState(Tile.STATE_ACTIVE);
-                subtitle = "5555 失效";
+                subtitle = "点按恢复 ADB";
                 break;
             case BUSY:
                 tile.setState(Tile.STATE_INACTIVE);
