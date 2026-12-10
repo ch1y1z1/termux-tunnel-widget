@@ -65,22 +65,16 @@ $2
 
 # Echo the active adbd tcpip port (state file port preferred, legacy 5555 adopted); fail if none
 current_tcpip_port() {
-  local pf="" c st i
+  # listener check only — never adb-connect these ports from termux, a second
+  # host transport on the active tcpip port can displace the tunnel's consumer
+  local pf="" c
   [ -f "$PORT_FILE" ] && pf="$(cat "$PORT_FILE" 2>/dev/null)"
   for c in $pf $LEGACY_PORT; do
     [ -z "$c" ] && continue
-    tcp_open "$c" || continue
-    adb connect "127.0.0.1:$c" >/dev/null 2>&1
-    i=0
-    while [ "$i" -lt 5 ]; do
-      st="$(adb_entry_state "$c")"
-      if [ "$st" = "device" ]; then
-        echo "$c"
-        return 0
-      fi
-      i=$((i + 1))
-      sleep 0.3
-    done
+    if tcp_open "$c"; then
+      echo "$c"
+      return 0
+    fi
   done
   return 1
 }
@@ -374,6 +368,7 @@ do_restore() {
     dbg "restore tcpip ok port=$cpport"
     echo "$cpport" > "$PORT_FILE"
     adb disconnect "127.0.0.1:$tlsport" >/dev/null 2>&1
+    adb disconnect "127.0.0.1:$cpport" >/dev/null 2>&1
   else
     echo "$cpport" > "$PORT_FILE"
   fi
