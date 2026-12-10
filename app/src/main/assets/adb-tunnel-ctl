@@ -10,7 +10,7 @@
 
 set -u
 
-VERSION=2
+VERSION=3
 
 SSH_HOST="${TUNNEL_SSH_HOST:-mac}"
 REMOTE_PORT="${TUNNEL_REMOTE_PORT:-15555}"
@@ -125,22 +125,92 @@ try_tls_connect() {
   return 1
 }
 
+# TCP-level scan of one range slice; writes open ports to $3
+port_scan_range() {
+  local p
+  for ((p=$1; p<=$2; p++)); do
+    if (echo > "/dev/tcp/127.0.0.1/$p") 2>/dev/null; then
+      echo "$p" >> "$3"
+    fi
+  done
+}
+
+# Parallel /dev/tcp scan of the ephemeral range on loopback. Prints open ports.
+# Pure bash builtin probes, no fork per port; 12 workers across big cores.
+scan_open_ports() {
+  local lo=32768 hi=60999 nw=12 i start end size tmpd
+  tmpd="$STATE_DIR/scan.$$"
+  rm -rf "$tmpd" 2>/dev/null
+  mkdir -p "$tmpd"
+  size=$(( (hi - lo + 1) / nw + 1 ))
+  for ((i=0; i<nw; i++)); do
+    start=$((lo + i * size))
+    end=$((start + size - 1))
+    [ "$end" -gt "$hi" ] && end=$hi
+    [ "$start" -gt "$hi" ] && break
+    port_scan_range "$start" "$end" "$tmpd/out.$i" &
+  done
+  wait
+  cat "$tmpd"/out.* 2>/dev/null | sort -un
+  rm -rf "$tmpd" 2>/dev/null
+}
+
+# Fire parallel adb connects at all candidates; poll adb devices for the first
+# entry reaching device state. Echoes the winning port. Bounded ~7s.
+try_candidates_parallel() {
+  local cands="$1" c st hit="" w
+  [ -z "$cands" ] && return 1
+  for c in $cands; do
+    ( adb connect "127.0.0.1:$c" >/dev/null 2>&1 ) &
+  done
+  w=0
+  while [ "$w" -lt 13 ]; do
+    for c in $cands; do
+      st="$(adb_entry_state "$c")"
+      if [ "$st" = "device" ]; then
+        hit="$c"
+        break
+      fi
+    done
+    [ -n "$hit" ] && break
+    w=$((w + 1))
+    sleep 0.5
+  done
+  for c in $cands; do
+    [ "$c" != "$hit" ] && adb disconnect "127.0.0.1:$c" >/dev/null 2>&1
+  done
+  [ -n "$hit" ] && echo "$hit"
+}
+
 # Scan uid-2000 listeners for a wireless-debugging TLS port. Echoes port on success.
 scan_tls_port() {
   local ports c cp
-  ports="$(adbd_listen_ports)"
-  [ -z "$ports" ] && return 1
   cp=""
   [ -f "$PORT_FILE" ] && cp="$(cat "$PORT_FILE" 2>/dev/null)"
-  for c in $ports; do
+  # fast path: /proc/net readable (shell-context tests, rooted futures)
+  if [ -r /proc/net/tcp ]; then
+    ports="$(adbd_listen_ports)"
+    for c in $ports; do
+      [ "$c" = "$LEGACY_PORT" ] && continue
+      [ -n "$cp" ] && [ "$c" = "$cp" ] && continue
+      if try_tls_connect "$c"; then
+        echo "$c"
+        return 0
+      fi
+    done
+  fi
+  # main path: TCP-level portscan + parallel connect probe
+  local open_ports cands
+  open_ports="$(scan_open_ports)"
+  cands=""
+  for c in $open_ports; do
     [ "$c" = "$LEGACY_PORT" ] && continue
     [ -n "$cp" ] && [ "$c" = "$cp" ] && continue
-    if try_tls_connect "$c"; then
-      echo "$c"
-      return 0
-    fi
+    cands="$cands $c"
   done
-  return 1
+  cands="${cands# }"
+  [ -z "$cands" ] && return 1
+  try_candidates_parallel "$cands"
 }
 
 is_tunnel_up() {
