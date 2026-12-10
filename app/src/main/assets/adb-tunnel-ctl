@@ -65,26 +65,33 @@ $2
 
 # Echo the active adbd tcpip port (state file port preferred, legacy 5555 adopted); fail if none
 current_tcpip_port() {
-  local pf="" ports
+  local pf="" c st i
   [ -f "$PORT_FILE" ] && pf="$(cat "$PORT_FILE" 2>/dev/null)"
-  ports="$(adbd_listen_ports)"
-  if [ -n "$pf" ] && list_contains "$ports" "$pf"; then
-    echo "$pf"
-    return 0
-  fi
-  if list_contains "$ports" "$LEGACY_PORT"; then
-    echo "$LEGACY_PORT"
-    return 0
-  fi
+  for c in $pf $LEGACY_PORT; do
+    [ -z "$c" ] && continue
+    tcp_open "$c" || continue
+    adb connect "127.0.0.1:$c" >/dev/null 2>&1
+    i=0
+    while [ "$i" -lt 5 ]; do
+      st="$(adb_entry_state "$c")"
+      if [ "$st" = "device" ]; then
+        echo "$c"
+        return 0
+      fi
+      i=$((i + 1))
+      sleep 0.3
+    done
+  done
   return 1
 }
 
+tcp_open() {
+  (echo > "/dev/tcp/127.0.0.1/$1") 2>/dev/null
+}
+
 port_in_use() {
-  # $1 = decimal port; true if any listener on it
-  local hexport
-  hexport="$(printf '%04X' "$1" 2>/dev/null)"
-  [ -n "$hexport" ] || return 1
-  grep -qi ":${hexport} " /proc/net/tcp /proc/net/tcp6 2>/dev/null
+  # $1 = decimal port; true if anything accepts a loopback connection on it
+  tcp_open "$1"
 }
 
 pick_free_port() {
@@ -348,29 +355,22 @@ do_restore() {
     R="$(pick_free_port)"
     [ -z "$R" ] && fail_stage "TCPIP" "无可用高位端口"
     adb -s "127.0.0.1:$tlsport" tcpip "$R" >/dev/null 2>&1
+    # verify purely by connect: adbd restart takes seconds; a refused port
+    # fails fast so the retry loop is cheap, a listening adbd answers in ~1s
     i=0
     cpport=""
-    while [ "$i" -lt 12 ]; do
-      if list_contains "$(adbd_listen_ports)" "$R"; then
+    st=""
+    while [ "$i" -lt 20 ]; do
+      adb connect "127.0.0.1:$R" >/dev/null 2>&1
+      st="$(adb_entry_state "$R")"
+      if [ "$st" = "device" ]; then
         cpport="$R"
         break
       fi
       i=$((i + 1))
       sleep 0.5
     done
-    [ -n "$cpport" ] || { dbg "restore fail tcpip timeout R=$R"; fail_stage "TCPIP" "tcpip $R 激活超时"; }
-
-    # connect + verify the new tcpip entry
-    adb connect "127.0.0.1:$cpport" >/dev/null 2>&1
-    i=0
-    st=""
-    while [ "$i" -lt 8 ]; do
-      st="$(adb_entry_state "$cpport")"
-      [ "$st" = "device" ] && break
-      i=$((i + 1))
-      sleep 0.4
-    done
-    [ "$st" = "device" ] || { dbg "restore fail tcpip verify R=$cpport st=$st"; fail_stage "TCPIP" "tcpip 端口 $cpport 连接验证失败"; }
+    [ -n "$cpport" ] || { dbg "restore fail tcpip timeout R=$R st=$st"; fail_stage "TCPIP" "tcpip $R 激活超时"; }
     dbg "restore tcpip ok port=$cpport"
     echo "$cpport" > "$PORT_FILE"
     adb disconnect "127.0.0.1:$tlsport" >/dev/null 2>&1
