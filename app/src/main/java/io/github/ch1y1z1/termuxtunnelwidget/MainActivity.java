@@ -67,9 +67,7 @@ public class MainActivity extends Activity {
         findViewById(R.id.btn_main_check).setOnClickListener(v -> TermuxBridge.dispatch(this, "status"));
 
         btnGrantPerm.setOnClickListener(v ->
-                handleDeepLink(getIntent());
-
-        requestPermissions(new String[]{TermuxBridge.PERMISSION_RUN_COMMAND}, REQ_TERMUX_PERM));
+                requestPermissions(new String[]{TermuxBridge.PERMISSION_RUN_COMMAND}, REQ_TERMUX_PERM));
 
         findViewById(R.id.btn_save_config).setOnClickListener(v -> {
             TunnelState.saveConfig(
