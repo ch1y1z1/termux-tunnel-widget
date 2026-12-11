@@ -10,7 +10,7 @@
 
 set -u
 
-VERSION=5
+VERSION=6
 
 SSH_HOST="${TUNNEL_SSH_HOST:-mac}"
 REMOTE_PORT="${TUNNEL_REMOTE_PORT:-15555}"
@@ -50,9 +50,9 @@ adbd_listen_ports() {
   done | sort -un
 }
 
-# Zero-byte loopback TCP connect check (true if listening)
+# Zero-fork, zero-byte loopback TCP connect check (true if listening)
 tcp_open() {
-  (: > "/dev/tcp/127.0.0.1/$1") 2>/dev/null
+  { true > "/dev/tcp/127.0.0.1/$1"; } 2>/dev/null
 }
 
 # Echo the active adbd tcpip port (state file port preferred, legacy 5555 adopted); fail if none.
@@ -104,31 +104,31 @@ try_tls_connect() {
   adb disconnect "127.0.0.1:$port" >/dev/null 2>&1
   adb connect "127.0.0.1:$port" >/dev/null 2>&1
   i=0
-  while [ "$i" -lt 8 ]; do
+  while [ "$i" -lt 16 ]; do
     st="$(adb_entry_state "$port")"
     case "$st" in
       device) return 0 ;;
       unauthorized) return 2 ;;
     esac
     i=$((i + 1))
-    sleep 0.4
+    sleep 0.2
   done
   adb disconnect "127.0.0.1:$port" >/dev/null 2>&1
   return 1
 }
 
-# TCP-level scan of one range slice; writes open ports to $3
+# TCP-level scan of one range slice; writes open ports to $3 (in-process, zero per-port fork)
 port_scan_range() {
   local p
   for ((p=$1; p<=$2; p++)); do
-    if (: > "/dev/tcp/127.0.0.1/$p") 2>/dev/null; then
+    if { true > "/dev/tcp/127.0.0.1/$p"; } 2>/dev/null; then
       echo "$p" >> "$3"
     fi
   done
 }
 
 # Parallel /dev/tcp scan of the ephemeral range on loopback. Prints open ports.
-# Pure bash builtin probes, zero fork per port, zero bytes written.
+# Pure bash builtin probes with zero fork per port and zero bytes written.
 scan_open_ports() {
   local lo=32768 hi=60999 nw=16 i start end size tmpd
   tmpd="$STATE_DIR/scan.$$"
@@ -147,8 +147,8 @@ scan_open_ports() {
   rm -rf "$tmpd" 2>/dev/null
 }
 
-# Fire parallel adb connects at all candidates; poll adb devices for the first
-# entry reaching device state (falls back to unauthorized if found). Bounded ~6.5s.
+# Fire parallel adb connects at all candidates; poll adb devices every 0.15s for
+# the first entry reaching device state (falls back to unauthorized). Bounded ~6s.
 try_candidates_parallel() {
   local cands="$1" c st hit="" unauth="" w pids="" p
   [ -z "$cands" ] && return 1
@@ -163,7 +163,7 @@ try_candidates_parallel() {
     pids="$pids $!"
   done
   w=0
-  while [ "$w" -lt 13 ]; do
+  while [ "$w" -lt 40 ]; do
     for c in $cands; do
       st="$(adb_entry_state "$c")"
       if [ "$st" = "device" ]; then
@@ -175,7 +175,7 @@ try_candidates_parallel() {
     done
     [ -n "$hit" ] && break
     w=$((w + 1))
-    sleep 0.5
+    sleep 0.15
   done
   for p in $pids; do
     kill "$p" 2>/dev/null || true
@@ -227,6 +227,39 @@ is_tunnel_up() {
   pgrep -f "autossh.*${TUNNEL_PATTERN}" >/dev/null 2>&1
 }
 
+is_ssh_child_up() {
+  pgrep -f "(^|/)ssh .*${TUNNEL_PATTERN}" >/dev/null 2>&1
+}
+
+wait_tunnel_stopped() {
+  local i=0
+  if ! is_tunnel_up && ! pgrep -f "ssh.*${TUNNEL_PATTERN}" >/dev/null 2>&1; then
+    return 0
+  fi
+  kill_tunnel
+  while [ "$i" -lt 15 ]; do
+    if ! is_tunnel_up && ! pgrep -f "ssh.*${TUNNEL_PATTERN}" >/dev/null 2>&1; then
+      break
+    fi
+    i=$((i + 1))
+    sleep 0.1
+  done
+  # Brief grace so remote sshd receives TCP FIN and releases REMOTE_PORT
+  sleep 0.3
+}
+
+wait_tunnel_started() {
+  local i=0
+  while [ "$i" -lt 20 ]; do
+    if is_tunnel_up && is_ssh_child_up; then
+      return 0
+    fi
+    i=$((i + 1))
+    sleep 0.15
+  done
+  is_tunnel_up
+}
+
 get_pid() {
   pgrep -f "autossh.*${TUNNEL_PATTERN}" 2>/dev/null | head -n 1 || true
 }
@@ -242,10 +275,10 @@ ensure_shizuku() {
     dbg "shizuku already up"
     return 0
   fi
+  # libshizuku.so internally waits 3000ms and verifies shizuku_server stayed alive
   timeout 12 adb -s "$target" shell \
     'APK=$(pm path moe.shizuku.privileged.api | sed "s/^package://"); [ -n "$APK" ] && "${APK%base.apk}lib/arm64/libshizuku.so"' \
     </dev/null >/dev/null 2>&1 || true
-  sleep 0.5
   if is_shizuku_up "$target"; then
     dbg "shizuku started"
     return 0
@@ -304,8 +337,7 @@ start_tunnel() {
     echo "STATE=NO_ADB;ADB5555=DOWN;PID=;DETAIL=ADB tcpip 未激活，需先恢复"
     return 0
   fi
-  kill_tunnel
-  sleep 0.8
+  wait_tunnel_stopped
   termux-wake-lock </dev/null >/dev/null 2>&1 || true
   AUTOSSH_GATETIME=0 autossh -M 0 -f -N \
     -o ServerAliveInterval=30 \
@@ -313,8 +345,7 @@ start_tunnel() {
     -o ExitOnForwardFailure=yes \
     -R "${REMOTE_PORT}:127.0.0.1:${cpport}" \
     "${SSH_HOST}" </dev/null >/dev/null 2>&1
-  sleep 1.2
-  if is_tunnel_up; then
+  if wait_tunnel_started; then
     emit_status
   else
     echo "STATE=ERROR;ADB5555=UP;PID=;DETAIL=隧道启动失败"
@@ -324,7 +355,7 @@ start_tunnel() {
 
 stop_tunnel() {
   kill_tunnel
-  sleep 0.3
+  sleep 0.2
   termux-wake-unlock </dev/null >/dev/null 2>&1 || true
   emit_status
 }
@@ -364,7 +395,7 @@ fail_stage() {
 }
 
 do_restore() {
-  local tlsport="$ARG2" cpport="" R i st warn="" pid
+  local tlsport="$ARG2" cpport="" R i st warn="" pid offline_ticks=0
   dbg "restore start arg=$tlsport"
 
   if ! acquire_lock; then
@@ -390,12 +421,12 @@ do_restore() {
     if [ "$st" != "device" ]; then
       adb connect "127.0.0.1:$tlsport" >/dev/null 2>&1
       i=0
-      while [ "$i" -lt 8 ]; do
+      while [ "$i" -lt 16 ]; do
         st="$(adb_entry_state "$tlsport")"
         [ "$st" = "device" ] && break
         [ "$st" = "unauthorized" ] && fail_stage "CONNECT" "TLS 连接未授权，需重新配对"
         i=$((i + 1))
-        sleep 0.4
+        sleep 0.2
       done
     fi
     [ "$st" = "device" ] || fail_stage "CONNECT" "无法连接无线调试端口 $tlsport"
@@ -406,12 +437,13 @@ do_restore() {
     [ -z "$R" ] && fail_stage "TCPIP" "无可用高位端口"
     adb -s "127.0.0.1:$tlsport" tcpip "$R" >/dev/null 2>&1
     adb disconnect "127.0.0.1:$tlsport" >/dev/null 2>&1
-    sleep 0.8
-    # verify by adb connect: adbd restart takes ~1-2s
+    sleep 0.3
+    # verify by adb connect: adbd restart takes ~0.8-1.5s; poll every 0.2s up to ~9.3s
     i=0
     cpport=""
     st=""
-    while [ "$i" -lt 20 ]; do
+    offline_ticks=0
+    while [ "$i" -lt 45 ]; do
       adb connect "127.0.0.1:$R" >/dev/null 2>&1
       st="$(adb_entry_state "$R")"
       if [ "$st" = "device" ]; then
@@ -420,9 +452,15 @@ do_restore() {
       elif [ "$st" = "unauthorized" ]; then
         adb disconnect "127.0.0.1:$R" >/dev/null 2>&1
         fail_stage "TCPIP" "tcpip 端口 $R 未授权"
+      elif [ "$st" = "offline" ]; then
+        offline_ticks=$((offline_ticks + 1))
+        if [ "$offline_ticks" -ge 2 ]; then
+          adb disconnect "127.0.0.1:$R" >/dev/null 2>&1
+          offline_ticks=0
+        fi
       fi
       i=$((i + 1))
-      sleep 0.5
+      sleep 0.2
     done
     [ -n "$cpport" ] || { dbg "restore fail tcpip timeout R=$R st=$st"; fail_stage "TCPIP" "tcpip $R 激活超时"; }
     dbg "restore tcpip ok port=$cpport"
@@ -432,10 +470,10 @@ do_restore() {
     # Temporarily connect so Stage SHIZUKU can check/launch Shizuku before tunnel takes over
     adb connect "127.0.0.1:$cpport" >/dev/null 2>&1
     i=0
-    while [ "$i" -lt 6 ]; do
+    while [ "$i" -lt 12 ]; do
       [ "$(adb_entry_state "$cpport")" = "device" ] && break
       i=$((i + 1))
-      sleep 0.4
+      sleep 0.2
     done
   fi
 
@@ -449,8 +487,7 @@ do_restore() {
   adb disconnect "127.0.0.1:$cpport" >/dev/null 2>&1
 
   # Stage TUNNEL: restart autossh bound to the live tcpip port
-  kill_tunnel
-  sleep 0.8
+  wait_tunnel_stopped
   termux-wake-lock </dev/null >/dev/null 2>&1 || true
   AUTOSSH_GATETIME=0 autossh -M 0 -f -N \
     -o ServerAliveInterval=30 \
@@ -458,8 +495,7 @@ do_restore() {
     -o ExitOnForwardFailure=yes \
     -R "${REMOTE_PORT}:127.0.0.1:${cpport}" \
     "${SSH_HOST}" </dev/null >/dev/null 2>&1
-  sleep 1.5
-  is_tunnel_up || { dbg "restore fail tunnel"; fail_stage "TUNNEL" "autossh 隧道启动失败"; }
+  wait_tunnel_started || { dbg "restore fail tunnel"; fail_stage "TUNNEL" "autossh 隧道启动失败"; }
   dbg "restore tunnel up"
   pid="$(get_pid)"
 

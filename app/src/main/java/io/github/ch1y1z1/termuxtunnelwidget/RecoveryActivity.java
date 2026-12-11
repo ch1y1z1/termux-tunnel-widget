@@ -182,7 +182,7 @@ public class RecoveryActivity extends Activity {
         stage = STAGE_RESTORE;
         resultExpected = true;
         renderBusy("正在恢复", "连接 → 激活随机高位端口 → 隧道 → Shizuku");
-        logLine("→ 执行恢复链（约 10~20 秒）…");
+        logLine("→ 执行恢复链（约 5 秒）…");
         expectedToken = "restore";
         if (tlsPort != null && !tlsPort.isEmpty()) {
             TermuxBridge.dispatchRaw(this, TunnelState.getScriptPath(this),

@@ -13,7 +13,7 @@ import java.io.InputStream;
  */
 public final class ScriptDeployer {
 
-    public static final int SCRIPT_VERSION = 5;
+    public static final int SCRIPT_VERSION = 6;
     public static final String DEPLOY_TOKEN = "deploy";
     public static final String DEPLOY_OK_MARK = "DEPLOY_OK";
 
