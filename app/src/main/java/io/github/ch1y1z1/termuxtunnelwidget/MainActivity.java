@@ -25,6 +25,7 @@ public class MainActivity extends Activity {
     private TextView envTermuxText;
     private TextView envPermText;
     private TextView btnGrantPerm;
+    private TextView btnMainStart;
     private EditText inputTitle;
     private EditText inputRouteHint;
     private EditText inputScriptPath;
@@ -48,11 +49,13 @@ public class MainActivity extends Activity {
         envTermuxText = findViewById(R.id.env_termux_status);
         envPermText = findViewById(R.id.env_perm_status);
         btnGrantPerm = findViewById(R.id.btn_grant_perm);
+        btnMainStart = findViewById(R.id.btn_main_start);
         inputTitle = findViewById(R.id.input_title);
         inputRouteHint = findViewById(R.id.input_route_hint);
         inputScriptPath = findViewById(R.id.input_script_path);
 
-        if (TermuxBridge.hasRunCommandPermission(this)) {
+        boolean openRecovery = getIntent() != null && getIntent().getBooleanExtra("open_recovery", false);
+        if (!openRecovery && TermuxBridge.hasRunCommandPermission(this)) {
             ScriptDeployer.dispatchDeploy(this);
         }
 
@@ -62,7 +65,13 @@ public class MainActivity extends Activity {
         inputRouteHint.setText(TunnelState.getRouteHint(this));
         inputScriptPath.setText(TunnelState.getScriptPath(this));
 
-        findViewById(R.id.btn_main_start).setOnClickListener(v -> TermuxBridge.dispatch(this, "start"));
+        btnMainStart.setOnClickListener(v -> {
+            if (TunnelState.load(this).status == TunnelState.Status.NO_ADB) {
+                startActivity(new Intent(this, RecoveryActivity.class));
+            } else {
+                TermuxBridge.dispatch(this, "start");
+            }
+        });
         findViewById(R.id.btn_main_stop).setOnClickListener(v -> TermuxBridge.dispatch(this, "stop"));
         findViewById(R.id.btn_main_check).setOnClickListener(v -> TermuxBridge.dispatch(this, "status"));
 
@@ -134,6 +143,16 @@ public class MainActivity extends Activity {
             info.append("  ·  更新于 ").append(state.updatedAt);
         }
         detailText.setText(info.toString());
+
+        if (state.status == TunnelState.Status.NO_ADB) {
+            btnMainStart.setBackgroundResource(R.drawable.bg_btn_restore);
+            btnMainStart.setTextColor(getColor(R.color.btn_restore_text));
+            btnMainStart.setText("一键恢复");
+        } else {
+            btnMainStart.setBackgroundResource(R.drawable.bg_btn_start);
+            btnMainStart.setTextColor(getColor(R.color.btn_start_text));
+            btnMainStart.setText("开启隧道");
+        }
 
         boolean termuxOk = TermuxBridge.isTermuxInstalled(this);
         boolean permOk = TermuxBridge.hasRunCommandPermission(this);

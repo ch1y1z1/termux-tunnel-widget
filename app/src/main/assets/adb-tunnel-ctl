@@ -5,12 +5,12 @@
 #
 # Protocol (last stdout line): KEY=VALUE;KEY=VALUE;...
 #   status : STATE=ON|OFF|NO_ADB;ADB5555=UP|DOWN;PID=;DETAIL=
-#   probe  : STATE=TCPIP_UP;PORT= | STATE=TLS_FOUND;PORT= | STATE=NO_TLS
+#   probe  : STATE=TCPIP_UP;PORT=;TUNNEL=UP|DOWN | STATE=TLS_FOUND;PORT= | STATE=NO_TLS
 #   restore: STATE=ON;... | STATE=ERROR;STAGE=...;DETAIL=... (WARN=SHIZUKU optional)
 
 set -u
 
-VERSION=4
+VERSION=5
 
 SSH_HOST="${TUNNEL_SSH_HOST:-mac}"
 REMOTE_PORT="${TUNNEL_REMOTE_PORT:-15555}"
@@ -18,11 +18,10 @@ LEGACY_PORT=5555
 STATE_DIR="$HOME/.local/state/adb-tunnel"
 PORT_FILE="$STATE_DIR/tcpip-port"
 LOCK_DIR="$STATE_DIR/restore.lock"
+DEBUG_LOG="$STATE_DIR/restore.log"
 TUNNEL_PATTERN="${REMOTE_PORT}:127.0.0.1"
 
 mkdir -p "$STATE_DIR" 2>/dev/null
-
-DEBUG_LOG="/sdcard/Android/data/com.termux/files/adb-restore-debug.log"
 
 dbg() {
   echo "$(date '+%m-%d %H:%M:%S' 2>/dev/null) $1" >> "$DEBUG_LOG" 2>/dev/null || true
@@ -51,22 +50,15 @@ adbd_listen_ports() {
   done | sort -un
 }
 
-list_contains() {
-  # $1 = newline list, $2 = value
-  case "
-$1
-" in
-    *"
-$2
-"*) return 0 ;;
-  esac
-  return 1
+# Zero-byte loopback TCP connect check (true if listening)
+tcp_open() {
+  (: > "/dev/tcp/127.0.0.1/$1") 2>/dev/null
 }
 
-# Echo the active adbd tcpip port (state file port preferred, legacy 5555 adopted); fail if none
+# Echo the active adbd tcpip port (state file port preferred, legacy 5555 adopted); fail if none.
+# Listener check only — never adb-connect from termux here, because a second
+# host transport on the active tcpip port can displace the tunnel's mac-side consumer.
 current_tcpip_port() {
-  # listener check only — never adb-connect these ports from termux, a second
-  # host transport on the active tcpip port can displace the tunnel's consumer
   local pf="" c
   [ -f "$PORT_FILE" ] && pf="$(cat "$PORT_FILE" 2>/dev/null)"
   for c in $pf $LEGACY_PORT; do
@@ -79,19 +71,18 @@ current_tcpip_port() {
   return 1
 }
 
-tcp_open() {
-  (echo > "/dev/tcp/127.0.0.1/$1") 2>/dev/null
-}
-
 port_in_use() {
-  # $1 = decimal port; true if anything accepts a loopback connection on it
   tcp_open "$1"
 }
 
+# Pick a random high port in 20000..31999:
+# - far above legacy 5555..5585 and local proxy ports (17892..17894)
+# - strictly below Android ephemeral/TLS range (32768..60999), so it never collides
+#   with wireless debugging TLS ports or gets scanned as a TLS candidate
 pick_free_port() {
   local p tries=0
   while [ "$tries" -lt 30 ]; do
-    p=$((41000 + RANDOM % 17000))
+    p=$((20000 + RANDOM % 12000))
     if ! port_in_use "$p"; then
       echo "$p"
       return 0
@@ -130,16 +121,16 @@ try_tls_connect() {
 port_scan_range() {
   local p
   for ((p=$1; p<=$2; p++)); do
-    if (echo > "/dev/tcp/127.0.0.1/$p") 2>/dev/null; then
+    if (: > "/dev/tcp/127.0.0.1/$p") 2>/dev/null; then
       echo "$p" >> "$3"
     fi
   done
 }
 
 # Parallel /dev/tcp scan of the ephemeral range on loopback. Prints open ports.
-# Pure bash builtin probes, no fork per port; 12 workers across big cores.
+# Pure bash builtin probes, zero fork per port, zero bytes written.
 scan_open_ports() {
-  local lo=32768 hi=60999 nw=12 i start end size tmpd
+  local lo=32768 hi=60999 nw=16 i start end size tmpd
   tmpd="$STATE_DIR/scan.$$"
   rm -rf "$tmpd" 2>/dev/null
   mkdir -p "$tmpd"
@@ -157,12 +148,19 @@ scan_open_ports() {
 }
 
 # Fire parallel adb connects at all candidates; poll adb devices for the first
-# entry reaching device state. Echoes the winning port. Bounded ~7s.
+# entry reaching device state (falls back to unauthorized if found). Bounded ~6.5s.
 try_candidates_parallel() {
-  local cands="$1" c st hit="" w
+  local cands="$1" c st hit="" unauth="" w pids="" p
   [ -z "$cands" ] && return 1
   for c in $cands; do
-    ( adb connect "127.0.0.1:$c" >/dev/null 2>&1 ) &
+    (
+      if command -v timeout >/dev/null 2>&1; then
+        timeout 4 adb connect "127.0.0.1:$c" </dev/null >/dev/null 2>&1
+      else
+        adb connect "127.0.0.1:$c" </dev/null >/dev/null 2>&1
+      fi
+    ) &
+    pids="$pids $!"
   done
   w=0
   while [ "$w" -lt 13 ]; do
@@ -171,24 +169,30 @@ try_candidates_parallel() {
       if [ "$st" = "device" ]; then
         hit="$c"
         break
+      elif [ "$st" = "unauthorized" ] && [ -z "$unauth" ]; then
+        unauth="$c"
       fi
     done
     [ -n "$hit" ] && break
     w=$((w + 1))
     sleep 0.5
   done
+  for p in $pids; do
+    kill "$p" 2>/dev/null || true
+  done
+  [ -z "$hit" ] && [ -n "$unauth" ] && hit="$unauth"
   for c in $cands; do
     [ "$c" != "$hit" ] && adb disconnect "127.0.0.1:$c" >/dev/null 2>&1
   done
   [ -n "$hit" ] && echo "$hit"
 }
 
-# Scan uid-2000 listeners for a wireless-debugging TLS port. Echoes port on success.
+# Discover the wireless-debugging TLS port. Echoes port on success.
 scan_tls_port() {
   local ports c cp
   cp=""
   [ -f "$PORT_FILE" ] && cp="$(cat "$PORT_FILE" 2>/dev/null)"
-  # fast path: /proc/net readable (shell-context tests, rooted futures)
+  # fast path: /proc/net readable (shell-context tests or rooted devices)
   if [ -r /proc/net/tcp ]; then
     ports="$(adbd_listen_ports)"
     for c in $ports; do
@@ -200,7 +204,7 @@ scan_tls_port() {
       fi
     done
   fi
-  # main path: TCP-level portscan + parallel connect probe
+  # main path: loopback TCP portscan + parallel connect probe
   local open_ports cands
   open_ports="$(scan_open_ports)"
   cands=""
@@ -214,12 +218,61 @@ scan_tls_port() {
   try_candidates_parallel "$cands"
 }
 
+kill_tunnel() {
+  pkill -f "autossh.*${TUNNEL_PATTERN}" 2>/dev/null || true
+  pkill -f "ssh.*${TUNNEL_PATTERN}" 2>/dev/null || true
+}
+
 is_tunnel_up() {
   pgrep -f "autossh.*${TUNNEL_PATTERN}" >/dev/null 2>&1
 }
 
 get_pid() {
   pgrep -f "autossh.*${TUNNEL_PATTERN}" 2>/dev/null | head -n 1 || true
+}
+
+is_shizuku_up() {
+  local target="$1"
+  timeout 5 adb -s "$target" shell 'ps -ef 2>/dev/null' </dev/null 2>/dev/null | grep -q '[s]hizuku_server'
+}
+
+ensure_shizuku() {
+  local target="127.0.0.1:$1"
+  if is_shizuku_up "$target"; then
+    dbg "shizuku already up"
+    return 0
+  fi
+  timeout 12 adb -s "$target" shell \
+    'APK=$(pm path moe.shizuku.privileged.api | sed "s/^package://"); [ -n "$APK" ] && "${APK%base.apk}lib/arm64/libshizuku.so"' \
+    </dev/null >/dev/null 2>&1 || true
+  sleep 0.5
+  if is_shizuku_up "$target"; then
+    dbg "shizuku started"
+    return 0
+  fi
+  dbg "shizuku warn"
+  return 1
+}
+
+acquire_lock() {
+  local now oldts oldpid
+  if mkdir "$LOCK_DIR" 2>/dev/null; then
+    echo "$$" > "$LOCK_DIR/pid" 2>/dev/null || true
+    date +%s > "$LOCK_DIR/ts" 2>/dev/null || true
+    return 0
+  fi
+  now="$(date +%s 2>/dev/null || echo 0)"
+  oldts="$(cat "$LOCK_DIR/ts" 2>/dev/null || echo 0)"
+  oldpid="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+  if { [ -n "$oldpid" ] && ! kill -0 "$oldpid" 2>/dev/null; } || [ $((now - oldts)) -gt 90 ]; then
+    rm -rf "$LOCK_DIR" 2>/dev/null
+    if mkdir "$LOCK_DIR" 2>/dev/null; then
+      echo "$$" > "$LOCK_DIR/pid" 2>/dev/null || true
+      date +%s > "$LOCK_DIR/ts" 2>/dev/null || true
+      return 0
+    fi
+  fi
+  return 1
 }
 
 # ---------- status / tunnel control ----------
@@ -251,8 +304,8 @@ start_tunnel() {
     echo "STATE=NO_ADB;ADB5555=DOWN;PID=;DETAIL=ADB tcpip 未激活，需先恢复"
     return 0
   fi
-  pkill -f "autossh.*${TUNNEL_PATTERN}" 2>/dev/null || true
-  sleep 0.4
+  kill_tunnel
+  sleep 0.8
   termux-wake-lock </dev/null >/dev/null 2>&1 || true
   AUTOSSH_GATETIME=0 autossh -M 0 -f -N \
     -o ServerAliveInterval=30 \
@@ -260,7 +313,7 @@ start_tunnel() {
     -o ExitOnForwardFailure=yes \
     -R "${REMOTE_PORT}:127.0.0.1:${cpport}" \
     "${SSH_HOST}" </dev/null >/dev/null 2>&1
-  sleep 1
+  sleep 1.2
   if is_tunnel_up; then
     emit_status
   else
@@ -270,7 +323,7 @@ start_tunnel() {
 }
 
 stop_tunnel() {
-  pkill -f "autossh.*${TUNNEL_PATTERN}" 2>/dev/null || true
+  kill_tunnel
   sleep 0.3
   termux-wake-unlock </dev/null >/dev/null 2>&1 || true
   emit_status
@@ -311,17 +364,20 @@ fail_stage() {
 }
 
 do_restore() {
-  local tlsport="$ARG2" cpport R i st warn="" pid
+  local tlsport="$ARG2" cpport="" R i st warn="" pid
   dbg "restore start arg=$tlsport"
 
-  # Lock against double execution
-  if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+  if ! acquire_lock; then
     echo "STATE=ERROR;STAGE=LOCK;DETAIL=已有恢复任务在执行"
     return 1
   fi
+  trap 'rm -rf "$LOCK_DIR" 2>/dev/null' EXIT INT TERM
 
-  # Stage SCAN: tcpip already up? then skip to tunnel
-  cpport="$(current_tcpip_port 2>/dev/null)"
+  # Stage SCAN: if no manual TLS port override, reuse active tcpip port when already up
+  if [ -z "$tlsport" ]; then
+    cpport="$(current_tcpip_port 2>/dev/null)"
+  fi
+
   if [ -z "$cpport" ]; then
     # need TLS path
     if [ -z "$tlsport" ]; then
@@ -349,8 +405,9 @@ do_restore() {
     R="$(pick_free_port)"
     [ -z "$R" ] && fail_stage "TCPIP" "无可用高位端口"
     adb -s "127.0.0.1:$tlsport" tcpip "$R" >/dev/null 2>&1
-    # verify purely by connect: adbd restart takes seconds; a refused port
-    # fails fast so the retry loop is cheap, a listening adbd answers in ~1s
+    adb disconnect "127.0.0.1:$tlsport" >/dev/null 2>&1
+    sleep 0.8
+    # verify by adb connect: adbd restart takes ~1-2s
     i=0
     cpport=""
     st=""
@@ -360,6 +417,9 @@ do_restore() {
       if [ "$st" = "device" ]; then
         cpport="$R"
         break
+      elif [ "$st" = "unauthorized" ]; then
+        adb disconnect "127.0.0.1:$R" >/dev/null 2>&1
+        fail_stage "TCPIP" "tcpip 端口 $R 未授权"
       fi
       i=$((i + 1))
       sleep 0.5
@@ -367,15 +427,30 @@ do_restore() {
     [ -n "$cpport" ] || { dbg "restore fail tcpip timeout R=$R st=$st"; fail_stage "TCPIP" "tcpip $R 激活超时"; }
     dbg "restore tcpip ok port=$cpport"
     echo "$cpport" > "$PORT_FILE"
-    adb disconnect "127.0.0.1:$tlsport" >/dev/null 2>&1
-    adb disconnect "127.0.0.1:$cpport" >/dev/null 2>&1
   else
     echo "$cpport" > "$PORT_FILE"
+    # Temporarily connect so Stage SHIZUKU can check/launch Shizuku before tunnel takes over
+    adb connect "127.0.0.1:$cpport" >/dev/null 2>&1
+    i=0
+    while [ "$i" -lt 6 ]; do
+      [ "$(adb_entry_state "$cpport")" = "device" ] && break
+      i=$((i + 1))
+      sleep 0.4
+    done
   fi
 
+  # Stage SHIZUKU (warn-only) — run while termux holds the temporary transport,
+  # then immediately disconnect so the mac-side tunnel gets exclusive ownership.
+  if [ "$(adb_entry_state "$cpport")" = "device" ]; then
+    ensure_shizuku "$cpport" || warn=";WARN=SHIZUKU"
+  else
+    warn=";WARN=SHIZUKU"
+  fi
+  adb disconnect "127.0.0.1:$cpport" >/dev/null 2>&1
+
   # Stage TUNNEL: restart autossh bound to the live tcpip port
-  pkill -f "autossh.*${TUNNEL_PATTERN}" 2>/dev/null || true
-  sleep 0.4
+  kill_tunnel
+  sleep 0.8
   termux-wake-lock </dev/null >/dev/null 2>&1 || true
   AUTOSSH_GATETIME=0 autossh -M 0 -f -N \
     -o ServerAliveInterval=30 \
@@ -388,15 +463,9 @@ do_restore() {
   dbg "restore tunnel up"
   pid="$(get_pid)"
 
-  # Stage SHIZUKU (warn-only)
-  timeout 10 adb -s "127.0.0.1:$cpport" shell \
-    'APK=$(pm path moe.shizuku.privileged.api | sed "s/^package://"); "${APK%base.apk}lib/arm64/libshizuku.so"' \
-    </dev/null >/dev/null 2>&1 &
-  local shzjob=$!
-  wait "$shzjob" 2>/dev/null
-  sleep 1
-  if ! timeout 5 adb -s "127.0.0.1:$cpport" shell 'ps -ef 2>/dev/null | grep shizuku_server | grep -v grep' 2>/dev/null | grep -q shizuku_server; then
-    warn=";WARN=SHIZUKU"
+  # Keep debug log bounded
+  if [ -f "$DEBUG_LOG" ] && [ "$(wc -l < "$DEBUG_LOG" 2>/dev/null || echo 0)" -gt 200 ]; then
+    tail -n 100 "$DEBUG_LOG" > "${DEBUG_LOG}.tmp" 2>/dev/null && mv "${DEBUG_LOG}.tmp" "$DEBUG_LOG" 2>/dev/null || true
   fi
 
   rm -rf "$LOCK_DIR" 2>/dev/null
@@ -406,28 +475,6 @@ do_restore() {
 }
 
 # ---------- entry ----------
-
-
-# Diagnostic: measure scan duration and probe hit in real conditions.
-do_scan_test() {
-  local t0 t1 t2 open_ports cands c hit
-  t0=$(date +%s%N 2>/dev/null || echo 0)
-  open_ports="$(scan_open_ports)"
-  t1=$(date +%s%N 2>/dev/null || echo 0)
-  cands=""
-  for c in $open_ports; do
-    cands="$cands $c"
-  done
-  cands="${cands# }"
-  echo "SCAN_MS=$(( (t1 - t0) / 1000000 ));OPEN=$(echo $cands | tr ' ' ',')"
-  hit="$(try_candidates_parallel "$cands")"
-  t2=$(date +%s%N 2>/dev/null || echo 0)
-  echo "PROBE_MS=$(( (t2 - t1) / 1000000 ));HIT=${hit:-none}"
-  if [ -n "$hit" ]; then
-    adb disconnect "127.0.0.1:$hit" >/dev/null 2>&1
-  fi
-}
-
 
 case "$ACTION" in
   start)
@@ -448,9 +495,6 @@ case "$ACTION" in
     ;;
   probe)
     do_probe
-    ;;
-  scan-test)
-    do_scan_test
     ;;
   restore)
     do_restore

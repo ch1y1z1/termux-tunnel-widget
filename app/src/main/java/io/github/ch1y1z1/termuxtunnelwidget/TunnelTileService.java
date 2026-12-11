@@ -1,5 +1,6 @@
 package io.github.ch1y1z1.termuxtunnelwidget;
 
+import android.app.PendingIntent;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.Context;
@@ -30,7 +31,17 @@ public class TunnelTileService extends TileService {
             try {
                 Intent intent = new Intent(this, RecoveryActivity.class);
                 intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-                startActivityAndCollapse(intent);
+                if (Build.VERSION.SDK_INT >= 34) {
+                    PendingIntent pi = PendingIntent.getActivity(
+                            this,
+                            311,
+                            intent,
+                            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+                    );
+                    startActivityAndCollapse(pi);
+                } else {
+                    startActivityAndCollapse(intent);
+                }
             } catch (Exception ignored) {
             }
             return;

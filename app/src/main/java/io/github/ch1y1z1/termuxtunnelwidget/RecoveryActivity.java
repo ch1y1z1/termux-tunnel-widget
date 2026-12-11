@@ -138,8 +138,19 @@ public class RecoveryActivity extends Activity {
     }
 
     @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if ((stage == STAGE_ERROR || stage == STAGE_WAIT_WIRELESS) && !resultExpected) {
+            btnPrimary.setVisibility(View.GONE);
+            manualRow.setVisibility(View.GONE);
+            enterProbe();
+        }
+    }
+
+    @Override
     protected void onDestroy() {
         super.onDestroy();
+        handler.removeCallbacksAndMessages(null);
         try {
             getApplicationContext().unregisterReceiver(resultReceiver);
         } catch (IllegalArgumentException ignored) {
@@ -257,6 +268,7 @@ public class RecoveryActivity extends Activity {
                 case "TCPIP_UP":
                     if ("UP".equals(kv.get("TUNNEL"))) {
                         logLine("✓ 系统本就健康，无需恢复");
+                        TermuxBridge.dispatch(this, "status");
                         enterDone(false);
                     } else {
                         logLine("✓ tcpip 已激活，补齐隧道与 Shizuku");

@@ -28,8 +28,9 @@ public class TunnelResultReceiver extends BroadcastReceiver {
 
         String token = intent.getStringExtra("token");
         boolean isDeploy = ScriptDeployer.DEPLOY_TOKEN.equals(token);
+        boolean isProbe = "probe".equals(token);
 
-        if (!isDeploy) {
+        if (!isDeploy && !isProbe) {
             TunnelState parsed = TunnelState.parseScriptOutput(stdout, stderr, exitCode, err, errmsg);
             TunnelState.save(context, parsed.status, parsed.detail, parsed.pid, true);
             TermuxBridge.notifyAllSurfaces(context);

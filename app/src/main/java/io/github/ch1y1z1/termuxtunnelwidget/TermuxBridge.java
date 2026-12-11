@@ -84,9 +84,12 @@ public final class TermuxBridge {
             return;
         }
 
-        TunnelState.save(appCtx, TunnelState.Status.BUSY,
-                busyHint != null ? busyHint : "处理中...", "", false);
-        notifyAllSurfaces(appCtx);
+        boolean silentInternal = ScriptDeployer.DEPLOY_TOKEN.equals(token) || "probe".equals(token);
+        if (!silentInternal) {
+            TunnelState.save(appCtx, TunnelState.Status.BUSY,
+                    busyHint != null ? busyHint : "处理中...", "", false);
+            notifyAllSurfaces(appCtx);
+        }
 
         Intent callbackIntent = new Intent(appCtx, TunnelResultReceiver.class);
         callbackIntent.setAction(TunnelResultReceiver.ACTION_TERMUX_RESULT);
